@@ -22,7 +22,11 @@ import { useBusReminder, formatTo12Hour, BUS_SCHEDULE } from "@/hooks/useBusRemi
 export default function BusReminderApp() {
   const [mounted, setMounted] = useState(false);
   const [direction, setDirection] = useState<"to_nugegoda" | "to_pittugala">("to_nugegoda");
-  const [walkingTime, setWalkingTime] = useState<number>(10);
+  const [walkingTimes, setWalkingTimes] = useState<Record<"to_nugegoda" | "to_pittugala", number>>({
+    to_nugegoda: 10,
+    to_pittugala: 5,
+  });
+  const walkingTime = walkingTimes[direction];
   const [isScheduleOpen, setIsScheduleOpen] = useState(true);
 
   // Simulation states
@@ -340,7 +344,7 @@ export default function BusReminderApp() {
                     min="1"
                     max="30"
                     value={walkingTime}
-                    onChange={(e) => setWalkingTime(Number(e.target.value))}
+                    onChange={(e) => setWalkingTimes(prev => ({ ...prev, [direction]: Number(e.target.value) }))}
                     className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-teal-400 focus:outline-none"
                   />
                 </div>
@@ -350,7 +354,7 @@ export default function BusReminderApp() {
                   {walkingPresets.map((preset) => (
                     <button
                       key={preset}
-                      onClick={() => setWalkingTime(preset)}
+                      onClick={() => setWalkingTimes(prev => ({ ...prev, [direction]: preset }))}
                       className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition-all ${
                         walkingTime === preset
                           ? "bg-teal-400 text-zinc-950 font-bold shadow-[0_2px_8px_rgba(45,212,191,0.2)]"
