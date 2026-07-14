@@ -38,6 +38,20 @@ export interface UseBusReminderProps {
   walkingTime: number; // in minutes
   simulationEnabled: boolean;
   simulationTimeStr: string; // "HH:MM" format
+  customSchedule?: BusSchedule;
+  predictedOffsets?: Record<string, number>;
+}
+
+function getTimeBlock(scheduledTime: string): "Morning Rush" | "Midday" | "Evening Rush" | "Other" {
+  const [hourStr, minStr] = scheduledTime.split(":");
+  const hour = parseInt(hourStr, 10);
+  const min = parseInt(minStr, 10);
+  const totalMins = hour * 60 + min;
+
+  if (totalMins >= 420 && totalMins <= 600) return "Morning Rush";
+  if (totalMins >= 601 && totalMins <= 840) return "Midday";
+  if (totalMins >= 841 && totalMins <= 1080) return "Evening Rush";
+  return "Other";
 }
 
 export function useBusReminder({
@@ -45,6 +59,8 @@ export function useBusReminder({
   walkingTime,
   simulationEnabled,
   simulationTimeStr,
+  customSchedule,
+  predictedOffsets,
 }: UseBusReminderProps) {
   const [systemTime, setSystemTime] = useState<Date>(() => new Date());
 
@@ -69,10 +85,18 @@ export function useBusReminder({
     return date;
   }, [systemTime, simulationEnabled, simulationTimeStr]);
 
-  // Main logic to calculate schedules and countdowns
-  const data = useMemo(() => {
-    const times = BUS_SCHEDULE[direction];
-    const today = new Date(currentTime);
+  // Create a time reference that only changes once per minute
+  // This prevents recreating the entire schedule array every single second.
+  const currentMinuteMs = useMemo(() => {
+    const d = new Date(currentTime);
+    d.setSeconds(0, 0);
+    return d.getTime();
+  }, [currentTime]);
+
+  // Heavy logic to calculate schedules (only re-runs when the minute changes)
+  const baseData = useMemo(() => {
+    const times = (customSchedule || BUS_SCHEDULE)[direction] || [];
+    const today = new Date(currentMinuteMs);
     
     // Build list of all buses for today
     const scheduleItemsToday: BusTimeItem[] = times.map((timeStr) => {
@@ -90,7 +114,7 @@ export function useBusReminder({
 
     // Find the next bus today
     let nextBusIndex = scheduleItemsToday.findIndex(
-      (item) => item.date.getTime() > currentTime.getTime()
+      (item) => item.date.getTime() > currentMinuteMs
     );
 
     let nextBusItem: BusTimeItem | null = null;
@@ -109,7 +133,7 @@ export function useBusReminder({
         }
         return { ...item, status };
       });
-    } else {
+    } else if (times.length > 0) {
       // No more buses today. The next bus is the first bus tomorrow.
       const firstTimeStr = times[0];
       const [h, m] = firstTimeStr.split(":").map(Number);
@@ -132,14 +156,54 @@ export function useBusReminder({
       }));
     }
 
-    // Calculate leaving time
-    // Leave time is nextBusItem.date minus walkingTime (converted to ms)
-    const nextBusDate = nextBusItem.date;
-    const leaveTimeDate = new Date(nextBusDate.getTime() - walkingTime * 60000);
+    if (!nextBusItem) {
+        return {
+            nextBusItem: null,
+            scheduleItems: [],
+            leaveTimeDate: null,
+            estimatedArrivalTime: null,
+            tb: "Other",
+            offset: 0,
+        }
+    }
 
-    // Calculate countdowns in seconds
-    const timeToBusSeconds = Math.max(0, Math.floor((nextBusDate.getTime() - currentTime.getTime()) / 1000));
-    const timeToLeaveSeconds = Math.floor((leaveTimeDate.getTime() - currentTime.getTime()) / 1000);
+    // Baseline origin departure time
+    const nextBusDate = nextBusItem.date;
+
+    // Predict Estimated Arrival
+    const tb = getTimeBlock(nextBusItem.timeStr);
+    const offset = predictedOffsets ? (predictedOffsets[tb] || 0) : 0;
+    const estimatedArrivalTime = new Date(nextBusDate.getTime() + offset * 60000);
+
+    // Calculate leaving time
+    // Leave time is the ESTIMATED arrival minus walkingTime (converted to ms)
+    const leaveTimeDate = new Date(estimatedArrivalTime.getTime() - walkingTime * 60000);
+
+    return {
+      nextBusItem,
+      scheduleItems,
+      leaveTimeDate,
+      estimatedArrivalTime,
+      tb,
+      offset,
+    };
+  }, [direction, currentMinuteMs, walkingTime, customSchedule, predictedOffsets]);
+
+  // Fast logic for per-second countdowns
+  const countdowns = useMemo(() => {
+    if (!baseData.nextBusItem || !baseData.estimatedArrivalTime || !baseData.leaveTimeDate) {
+      return {
+        timeToBusSeconds: 0,
+        timeToLeaveSeconds: 0,
+        isUrgent: false,
+        isMissed: false,
+        isBusDeparted: false,
+      };
+    }
+
+    // Calculate countdowns in seconds based on ESTIMATED arrival
+    const timeToBusSeconds = Math.max(0, Math.floor((baseData.estimatedArrivalTime.getTime() - currentTime.getTime()) / 1000));
+    const timeToLeaveSeconds = Math.floor((baseData.leaveTimeDate.getTime() - currentTime.getTime()) / 1000);
 
     // Determine status flags
     const isUrgent = timeToLeaveSeconds <= 300 && timeToLeaveSeconds > 0; // <= 5 minutes left to leave
@@ -147,19 +211,24 @@ export function useBusReminder({
     const isBusDeparted = timeToBusSeconds <= 0;
 
     return {
-      nextBus: nextBusItem,
-      scheduleItems,
-      leaveTime: leaveTimeDate,
       timeToBusSeconds,
       timeToLeaveSeconds,
       isUrgent,
       isMissed,
       isBusDeparted,
     };
-  }, [direction, currentTime, walkingTime]);
+  }, [currentTime, baseData]);
 
   return {
     currentTime,
-    ...data,
+    nextBus: baseData.nextBusItem,
+    scheduleItems: baseData.scheduleItems,
+    leaveTime: baseData.leaveTimeDate,
+    estimatedArrivalTime: baseData.estimatedArrivalTime,
+    timeBlock: baseData.tb,
+    offset: baseData.offset,
+    ...countdowns,
   };
 }
+
+

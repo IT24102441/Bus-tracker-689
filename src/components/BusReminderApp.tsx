@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Clock,
   ArrowUpDown,
@@ -18,6 +18,7 @@ import {
   Play
 } from "lucide-react";
 import { useBusReminder, formatTo12Hour, BUS_SCHEDULE } from "@/hooks/useBusReminder";
+import { getPredictedOffsets, logBusArrival } from "@/actions/busActions";
 
 export default function BusReminderApp() {
   const [mounted, setMounted] = useState(false);
@@ -34,9 +35,93 @@ export default function BusReminderApp() {
   const [simHours, setSimHours] = useState("08");
   const [simMinutes, setSimMinutes] = useState("00");
 
+  // MongoDB & custom schedule states
+  const [schedule, setSchedule] = useState<Record<"to_nugegoda" | "to_pittugala", string[]>>(BUS_SCHEDULE);
+  const [isDbConnected, setIsDbConnected] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [newTime, setNewTime] = useState("");
+  const [isEditorOpen, setIsEditorOpen] = useState(false);
+  const [predictedOffsets, setPredictedOffsets] = useState<Record<string, number>>({});
+  const [isLoggingArrival, setIsLoggingArrival] = useState(false);
+
   useEffect(() => {
     setMounted(true);
+    
+    // Fetch schedule from API (MongoDB fallback included)
+    fetch("/api/schedule")
+      .then((res) => res.json())
+      .then((resData) => {
+        if (resData.data) {
+          setSchedule(resData.data);
+        }
+        if (resData.source === "mongodb") {
+          setIsDbConnected(true);
+        }
+      })
+      .catch((err) => console.error("Error fetching schedule:", err));
+
+    // Fetch Machine Learning Predictions
+    getPredictedOffsets()
+      .then(setPredictedOffsets)
+      .catch((err) => console.error("Error fetching ML predictions:", err));
   }, []);
+
+  const saveScheduleToDb = useCallback(async (dir: "to_nugegoda" | "to_pittugala", times: string[]) => {
+    setIsSaving(true);
+    try {
+      const res = await fetch("/api/schedule", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ direction: dir, times }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        console.error("Failed to save schedule:", data.error);
+        alert(`Failed to save: ${data.error}`);
+      }
+    } catch (err) {
+      console.error("Error saving schedule:", err);
+      alert("Error connecting to database endpoint.");
+    } finally {
+      setIsSaving(false);
+    }
+  }, []);
+
+  const handleAddTime = useCallback(async (time: string) => {
+    if (!time) return;
+    const timeRegex = /^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/;
+    if (!timeRegex.test(time)) {
+      alert("Invalid time format. Please use HH:MM");
+      return;
+    }
+    const currentTimes = schedule[direction];
+    if (currentTimes.includes(time)) {
+      alert("This departure time already exists.");
+      return;
+    }
+    const updatedTimes = [...currentTimes, time].sort();
+    const updatedSchedule = { ...schedule, [direction]: updatedTimes };
+    setSchedule(updatedSchedule);
+    setNewTime("");
+
+    if (isDbConnected) {
+      await saveScheduleToDb(direction, updatedTimes);
+    } else {
+      alert("Schedule updated locally. Connect MongoDB Atlas (set MONGODB_URI) to persist changes.");
+    }
+  }, [direction, schedule, isDbConnected, saveScheduleToDb]);
+
+  const handleRemoveTime = useCallback(async (timeToRemove: string) => {
+    const updatedTimes = schedule[direction].filter(t => t !== timeToRemove);
+    const updatedSchedule = { ...schedule, [direction]: updatedTimes };
+    setSchedule(updatedSchedule);
+
+    if (isDbConnected) {
+      await saveScheduleToDb(direction, updatedTimes);
+    } else {
+      alert("Schedule updated locally. Connect MongoDB Atlas (set MONGODB_URI) to persist changes.");
+    }
+  }, [direction, schedule, isDbConnected, saveScheduleToDb]);
 
   const {
     currentTime,
@@ -48,12 +133,37 @@ export default function BusReminderApp() {
     isUrgent,
     isMissed,
     isBusDeparted,
+    estimatedArrivalTime,
+    timeBlock,
+    offset,
   } = useBusReminder({
     direction,
     walkingTime,
     simulationEnabled,
     simulationTimeStr: `${simHours}:${simMinutes}`,
+    customSchedule: schedule,
+    predictedOffsets,
   });
+
+  const handleBusArrived = useCallback(async () => {
+    if (!nextBus) return;
+    setIsLoggingArrival(true);
+    try {
+      const res = await logBusArrival(nextBus.timeStr);
+      if (res.success) {
+        alert("Bus arrival logged successfully! ML predictions have been updated.");
+        const newOffsets = await getPredictedOffsets();
+        setPredictedOffsets(newOffsets);
+      } else {
+        alert(`Failed to log: ${res.error}`);
+      }
+    } catch (err) {
+      console.error(err);
+      alert("Error logging arrival.");
+    } finally {
+      setIsLoggingArrival(false);
+    }
+  }, [nextBus]);
 
   if (!mounted) {
     return (
@@ -151,6 +261,20 @@ export default function BusReminderApp() {
               <MapPin className="w-3 h-3 text-zinc-400" />
               Route 689 • Pittugala ⇋ Nugegoda
             </p>
+            {/* MongoDB Connection Status Badge */}
+            <div className="mt-3">
+              {isDbConnected ? (
+                <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/10 px-2.5 py-0.5 rounded-full border border-emerald-500/20 font-semibold tracking-wide uppercase">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  MongoDB Atlas Connected
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[10px] text-amber-400 bg-amber-500/10 px-2.5 py-0.5 rounded-full border border-amber-500/20 font-semibold tracking-wide uppercase">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                  Offline Mode (Local Fallback)
+                </span>
+              )}
+            </div>
           </div>
 
           {/* Direction Toggle Switch */}
@@ -220,12 +344,45 @@ export default function BusReminderApp() {
                 </div>
               </div>
 
-              {/* Time Remaining until the bus */}
-              <div className="border-t border-zinc-800/80 pt-3 mt-1 flex justify-between items-center text-xs">
-                <span className="text-zinc-400">Time to Bus Arrival</span>
-                <span className="font-semibold text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded-md tabular-nums">
-                  {isBusDeparted ? "Departing Now" : formatCountdown(timeToBusSeconds)}
-                </span>
+              {/* Time Remaining & Estimated Arrival */}
+              <div className="border-t border-zinc-800/80 pt-3 mt-1 flex flex-col gap-2">
+                {estimatedArrivalTime && (
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="text-zinc-400 flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-pulse" />
+                      Estimated Arrival
+                    </span>
+                    <span className="font-semibold text-blue-400 bg-blue-500/10 px-2 py-1 rounded-md flex items-center">
+                      {formatTimeWithSeconds(estimatedArrivalTime)}
+                      <span className="text-[9px] ml-1 opacity-75">
+                        ({timeBlock} • +{offset}m)
+                      </span>
+                    </span>
+                  </div>
+                )}
+                
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-zinc-400">Time to Bus Arrival</span>
+                  <span className="font-semibold text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded-md tabular-nums">
+                    {isBusDeparted ? "Departing Now" : formatCountdown(timeToBusSeconds)}
+                  </span>
+                </div>
+                
+                {/* Bus is Here Button */}
+                <button
+                  onClick={handleBusArrived}
+                  disabled={isLoggingArrival || !nextBus}
+                  className="w-full mt-2 bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-bold py-2.5 rounded-xl transition-all shadow-[0_4px_14px_rgba(16,185,129,0.3)] hover:shadow-[0_6px_20px_rgba(16,185,129,0.4)] disabled:opacity-50 flex items-center justify-center gap-2"
+                >
+                  {isLoggingArrival ? (
+                    <span className="animate-pulse">Logging Data...</span>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      Bus is Here!
+                    </>
+                  )}
+                </button>
               </div>
             </div>
           </div>
@@ -426,6 +583,20 @@ export default function BusReminderApp() {
                       </div>
 
                       <div className="flex items-center gap-2">
+                        {isEditorOpen && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRemoveTime(item.timeStr);
+                            }}
+                            className="p-1.5 bg-red-950/40 hover:bg-red-500/20 border border-red-900/30 rounded-lg text-red-400 transition-colors"
+                            title="Delete this departure"
+                          >
+                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                            </svg>
+                          </button>
+                        )}
                         {isPast && (
                           <span className="text-[9px] font-bold uppercase text-zinc-500 border border-zinc-800 px-1.5 py-0.5 rounded">
                             Passed
@@ -445,6 +616,39 @@ export default function BusReminderApp() {
                     </div>
                   );
                 })}
+
+                {/* Editor Toggle and Add Form */}
+                <div className="border-t border-zinc-800/80 pt-2.5 mt-1 flex flex-col gap-2">
+                  <div className="flex justify-between items-center px-1">
+                    <button
+                      onClick={() => setIsEditorOpen(!isEditorOpen)}
+                      className="text-[11px] font-bold text-teal-400 hover:text-teal-300 flex items-center gap-1 transition-all"
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      {isEditorOpen ? "Close Editor" : "Manage Schedule"}
+                    </button>
+                    {isSaving && (
+                      <span className="text-[10px] text-zinc-500 animate-pulse">Saving to DB...</span>
+                    )}
+                  </div>
+
+                  {isEditorOpen && (
+                    <div className="bg-zinc-900 border border-zinc-800 p-2 rounded-xl flex items-center gap-2 mt-1">
+                      <input
+                        type="time"
+                        value={newTime}
+                        onChange={(e) => setNewTime(e.target.value)}
+                        className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-teal-500 flex-1 font-mono"
+                      />
+                      <button
+                        onClick={() => handleAddTime(newTime)}
+                        className="bg-teal-400 hover:bg-teal-300 text-zinc-950 px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-[0_2px_8px_rgba(45,212,191,0.2)]"
+                      >
+                        Add Time
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
