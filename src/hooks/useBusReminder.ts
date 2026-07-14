@@ -40,6 +40,7 @@ export interface UseBusReminderProps {
   simulationTimeStr: string; // "HH:MM" format
   customSchedule?: BusSchedule;
   predictedOffsets?: Record<string, number>;
+  selectedBusTime?: string | null;
 }
 
 function getTimeBlock(scheduledTime: string): "Morning Rush" | "Midday" | "Evening Rush" | "Other" {
@@ -61,6 +62,7 @@ export function useBusReminder({
   simulationTimeStr,
   customSchedule,
   predictedOffsets,
+  selectedBusTime,
 }: UseBusReminderProps) {
   const [systemTime, setSystemTime] = useState<Date>(() => new Date());
 
@@ -112,29 +114,47 @@ export function useBusReminder({
       };
     });
 
-    // Find the next bus today
-    let nextBusIndex = scheduleItemsToday.findIndex(
+    // Find the real next bus today based on time
+    let realNextBusIndex = scheduleItemsToday.findIndex(
       (item) => item.date.getTime() > currentMinuteMs
     );
+
+    let nextBusIndex = realNextBusIndex;
+    let actualNextBusTimeStr: string | null = null;
+
+    if (realNextBusIndex !== -1) {
+      actualNextBusTimeStr = scheduleItemsToday[realNextBusIndex].timeStr;
+    } else if (times.length > 0) {
+      actualNextBusTimeStr = times[0]; // First bus tomorrow
+    }
+
+    if (selectedBusTime) {
+      const selectedIndex = scheduleItemsToday.findIndex((item) => item.timeStr === selectedBusTime);
+      if (selectedIndex !== -1) {
+        nextBusIndex = selectedIndex;
+      }
+    }
 
     let nextBusItem: BusTimeItem | null = null;
     let scheduleItems: BusTimeItem[] = [];
 
     if (nextBusIndex !== -1) {
-      // There is a bus remaining today!
+      // We have a targeted bus today
       nextBusItem = scheduleItemsToday[nextBusIndex];
       
       scheduleItems = scheduleItemsToday.map((item, idx) => {
         let status: "past" | "next" | "future" = "future";
-        if (idx < nextBusIndex) {
+        if (idx < realNextBusIndex && realNextBusIndex !== -1) {
+           // still mark physically past buses as past
           status = "past";
-        } else if (idx === nextBusIndex) {
-          status = "next";
+        }
+        if (idx === nextBusIndex) {
+          status = "next"; // Highlight selected bus
         }
         return { ...item, status };
       });
     } else if (times.length > 0) {
-      // No more buses today. The next bus is the first bus tomorrow.
+      // No more buses today (and no manual selection). The next bus is the first bus tomorrow.
       const firstTimeStr = times[0];
       const [h, m] = firstTimeStr.split(":").map(Number);
       const tomorrow = new Date(today);
@@ -186,8 +206,9 @@ export function useBusReminder({
       estimatedArrivalTime,
       tb,
       offset,
+      actualNextBusTimeStr,
     };
-  }, [direction, currentMinuteMs, walkingTime, customSchedule, predictedOffsets]);
+  }, [direction, currentMinuteMs, walkingTime, customSchedule, predictedOffsets, selectedBusTime]);
 
   // Fast logic for per-second countdowns
   const countdowns = useMemo(() => {
@@ -227,6 +248,7 @@ export function useBusReminder({
     estimatedArrivalTime: baseData.estimatedArrivalTime,
     timeBlock: baseData.tb,
     offset: baseData.offset,
+    actualNextBusTimeStr: baseData.actualNextBusTimeStr,
     ...countdowns,
   };
 }

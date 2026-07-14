@@ -43,6 +43,12 @@ export default function BusReminderApp() {
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [predictedOffsets, setPredictedOffsets] = useState<Record<string, number>>({});
   const [isLoggingArrival, setIsLoggingArrival] = useState(false);
+  const [selectedBusTime, setSelectedBusTime] = useState<string | null>(null);
+
+  // Reset manual selection when switching directions
+  useEffect(() => {
+    setSelectedBusTime(null);
+  }, [direction]);
 
   useEffect(() => {
     setMounted(true);
@@ -136,6 +142,7 @@ export default function BusReminderApp() {
     estimatedArrivalTime,
     timeBlock,
     offset,
+    actualNextBusTimeStr,
   } = useBusReminder({
     direction,
     walkingTime,
@@ -143,7 +150,14 @@ export default function BusReminderApp() {
     simulationTimeStr: `${simHours}:${simMinutes}`,
     customSchedule: schedule,
     predictedOffsets,
+    selectedBusTime,
   });
+
+  useEffect(() => {
+    if (!selectedBusTime && actualNextBusTimeStr) {
+      setSelectedBusTime(actualNextBusTimeStr);
+    }
+  }, [actualNextBusTimeStr, selectedBusTime]);
 
   const handleBusArrived = useCallback(async () => {
     if (!nextBus) return;
@@ -312,6 +326,32 @@ export default function BusReminderApp() {
             />
           </div>
 
+          {/* BUS TIME SELECTOR */}
+          <div className="w-full flex flex-col gap-2 shrink-0">
+            <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider px-1">Select Departure Time</span>
+            <div className="w-full overflow-x-auto scrollbar-none flex items-center gap-2 pb-2 px-1">
+              {schedule[direction]?.map((timeStr) => {
+                const isSelected = selectedBusTime === timeStr;
+                const isActualNext = actualNextBusTimeStr === timeStr;
+                return (
+                  <button
+                    key={timeStr}
+                    onClick={() => setSelectedBusTime(timeStr)}
+                    className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border ${
+                      isSelected
+                        ? "bg-emerald-500 text-zinc-950 border-emerald-400 shadow-[0_0_12px_rgba(16,185,129,0.4)]"
+                        : isActualNext
+                        ? "bg-zinc-800 text-emerald-400 border-emerald-500/30 ring-1 ring-emerald-500/20"
+                        : "bg-zinc-900 text-zinc-400 border-zinc-800 hover:bg-zinc-800 hover:text-zinc-200"
+                    }`}
+                  >
+                    {formatTo12Hour(timeStr)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* NEXT BUS MAIN CARD */}
           <div id="next-bus-card" className="relative overflow-hidden rounded-3xl bg-zinc-900 border border-zinc-800 shadow-xl transition-all duration-300 hover:border-zinc-700/80 shrink-0">
             {/* Subtle light effect top left */}
@@ -320,7 +360,7 @@ export default function BusReminderApp() {
             <div className="p-5 flex flex-col gap-3 relative z-10">
               <div className="flex justify-between items-center">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 bg-emerald-950/60 px-2.5 py-1 rounded-full border border-emerald-900/50">
-                  Next Bus Departure
+                  {selectedBusTime === actualNextBusTimeStr ? "Next Bus Departure" : "Selected Departure"}
                 </span>
                 {nextBus?.isTomorrow && (
                   <span className="text-[10px] font-bold text-amber-400 bg-amber-950/40 px-2 py-0.5 rounded-full border border-amber-900/30">
